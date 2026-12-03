@@ -6,6 +6,7 @@ import logging
 import math
 import pathlib as pl
 import random
+import re
 import subprocess
 import time
 
@@ -20,6 +21,10 @@ from cardano_clusterlib import txtools
 from cardano_clusterlib import types as itp
 
 LOGGER = logging.getLogger(__name__)
+
+_BUILD_FEE_RE = re.compile(
+    rb"^Estimated transaction fee: (?:Coin )?([0-9]+)(?: Lovelace)?\r?$", re.MULTILINE
+)
 
 
 class TransactionGroup:
@@ -957,7 +962,8 @@ class TransactionGroup:
                 fee calculation (optional).
             script_valid: A bool indicating that the script is valid (True by default).
             calc_script_cost_file: A path for output of the Plutus script cost information
-                (optional).
+                instead of a transaction body (optional). If the CLI does not print the fee
+                in this mode, the returned fee is -1.
             join_txouts: A bool indicating whether to aggregate transaction outputs
                 by payment address (True by default).
             destination_dir: A path to directory for storing artifacts (optional).
@@ -1097,16 +1103,13 @@ class TransactionGroup:
             *self._clusterlib_obj.socket_args,
         ]
         out = self._clusterlib_obj.cli(cli_args)
-        stdout_dec = out.stdout.strip().decode("utf-8") if out.stdout else ""
 
-        # Check for the presence of fee information. No fee information was provided in older
-        # versions of the `build` command.
+        # Newer CLI versions print the fee to stderr, alongside any warnings.
+        fee_match = _BUILD_FEE_RE.search(out.stderr) or _BUILD_FEE_RE.search(out.stdout)
         estimated_fee = -1
-        if stdout_dec.endswith("Lovelace"):
-            estimated_fee = int(stdout_dec.split()[-2])
-        elif "transaction fee" in stdout_dec:
-            estimated_fee = int(stdout_dec.split()[-1])
-        else:
+        if fee_match:
+            estimated_fee = int(fee_match[1])
+        elif not calc_script_cost_file:
             fee_str = self.view_tx_dict(tx_body_file=out_file).get("fee") or ""
             if fee_str.endswith("Lovelace"):
                 estimated_fee = int(fee_str.split()[-2])
